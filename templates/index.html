@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Self-Recovery Reversible Image Watermarking</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="page-header">
+    <div class="wrap">
+      <h1>Self-Recovery Reversible Image Watermarking</h1>
+      <p class="subtitle">
+        Zhang, Sun, Gao &amp; Jin (2018), PLOS ONE 13(6): e0199143
+        <a href="https://doi.org/10.1371/journal.pone.0199143" target="_blank" rel="noreferrer">paper link</a>
+      </p>
+    </div>
+  </header>
+
+  <main class="wrap app-shell">
+    <aside class="sidebar">
+      <section class="panel">
+        <h2>Original Image</h2>
+        <div class="preview-frame">
+          <img id="inputPreview" alt="Original preview">
+        </div>
+        <label class="upload-label">
+          <span>Choose file</span>
+          <input id="imageInput" name="image" type="file" accept="image/*">
+        </label>
+      </section>
+
+      <section class="panel controls">
+        <label>
+          <span>Select Attack Type</span>
+          <select id="attackType" name="attack_type">
+            <option value="mean">Mean Attack (paper Fig. 16 case)</option>
+            <option value="collage">Collage Attack (paper Fig. 17 case)</option>
+          </select>
+        </label>
+
+        <label>
+          <span>Tamper Mode</span>
+          <select id="tamperMode" name="tamper_mode">
+            <option value="mean_64">Mean Attack (64x64)</option>
+            <option value="mean_48">Mean Attack (48x48)</option>
+            <option value="mean_32">Mean Attack (32x32)</option>
+          </select>
+        </label>
+
+        <label>
+          <span>Tamper Location: <strong id="tamperPercentValue">15%</strong></span>
+          <input id="tamperPercent" name="tamper_percent" type="range" min="0" max="100" step="1" value="15">
+        </label>
+
+        <label>
+          <span>&gamma; (Decomposition Threshold)</span>
+          <input id="gammaInput" name="gamma" type="number" min="0.05" max="0.95" step="0.05" value="0.3">
+        </label>
+
+        <button id="runButton" class="button primary" type="button">Run Algorithm</button>
+        <button id="clearButton" class="button secondary" type="button">Clear</button>
+
+        <details class="how-it-works">
+          <summary>How It Works</summary>
+          <ol>
+            <li>The image is recursively decomposed into homogeneous and non-homogeneous blocks using the paper’s multi-scale rule and the chosen &gamma; threshold.</li>
+            <li>Homogeneous blocks generate 8-bit mean features; non-homogeneous 4x4 blocks generate 11-bit sub-block features based on average, 2x2 type, and quantized difference.</li>
+            <li>Those features are BCH/Hamming-style encoded into 15-bit payloads, mapped into smooth/texture 4x4 blocks, and embedded.</li>
+            <li>A mean attack is applied, tamper localization is performed from extracted payloads, and the image is reconstructed from the extracted recovery features.</li>
+          </ol>
+        </details>
+      </section>
+    </aside>
+
+    <section class="content">
+      <section class="panel">
+        <div class="section-head">
+          <div>
+            <h2>Result Grid</h2>
+            <p class="section-note">Live run on the current image, with paper-reported literature baselines shown separately below.</p>
+          </div>
+          <div class="download-row">
+            <a id="downloadWatermarked" class="download-chip" download="watermarked.png">Watermarked</a>
+            <a id="downloadTampered" class="download-chip" download="tampered.png">Attacked</a>
+            <a id="downloadRestored" class="download-chip" download="restored.png">Restored</a>
+          </div>
+        </div>
+
+        <div class="result-grid">
+          <figure class="result-card">
+            <img id="img-original" alt="Original image">
+            <figcaption>(a) Original image</figcaption>
+          </figure>
+          <figure class="result-card">
+            <img id="img-watermarked" alt="Watermarked image">
+            <figcaption id="cap-watermarked"></figcaption>
+          </figure>
+          <figure class="result-card">
+            <img id="img-tampered" alt="Tampered image">
+            <figcaption id="cap-tampered"></figcaption>
+          </figure>
+          <figure class="result-card">
+            <img id="img-detection-self" alt="Detection for current method">
+            <figcaption id="cap-detection-self"></figcaption>
+          </figure>
+          <figure class="result-card">
+            <img id="img-detection-lit3" alt="Detection baseline literature 3">
+            <figcaption id="cap-detection-lit3">(e) Lit [3] style baseline — mean-preserving attack not detected</figcaption>
+          </figure>
+          <figure class="result-card">
+            <img id="img-detection-lit25" alt="Detection baseline literature 25">
+            <figcaption id="cap-detection-lit25">(f) Lit [25] style baseline — larger detected region</figcaption>
+          </figure>
+          <figure class="result-card">
+            <img id="img-restored-self" alt="Restored image by current method">
+            <figcaption id="cap-restored-self"></figcaption>
+          </figure>
+          <figure class="result-card">
+            <img id="img-restored-lit3" alt="No recovery baseline">
+            <figcaption id="cap-restored-lit3">(h) Lit [3] — no recovery because the mean attack is missed</figcaption>
+          </figure>
+          <figure class="result-card">
+            <img id="img-restored-lit25" alt="Partial recovery baseline">
+            <figcaption id="cap-restored-lit25">(i) Lit [25] style mean-block recovery</figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>Quality Metrics</h2>
+        <p id="metricsNote" class="section-note">Current run metrics are computed live. Paper baseline rows use values reported in the publication where available.</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Source</th>
+                <th>PSNR<sub>W</sub> (dB)</th>
+                <th>PSNR<sub>A</sub> (dB)</th>
+                <th>PSNR<sub>R</sub> (dB)</th>
+                <th>TPR (%)</th>
+                <th>TNR (%)</th>
+                <th>NC</th>
+              </tr>
+            </thead>
+            <tbody id="metricsBody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>Multi-Scale Decomposition Map</h2>
+        <p id="decompositionNote" class="section-note"></p>
+        <div class="map-frame">
+          <img id="img-decomposition" alt="Multi-scale decomposition map">
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>Attack Quality vs. Literature Comparison</h2>
+        <p id="chartNote" class="section-note">Paper benchmark for the mean-attack example in Fig. 16. The 30 dB guide line marks the usual acceptable restoration threshold.</p>
+        <div id="chartHost" class="chart-host"></div>
+      </section>
+    </section>
+  </main>
+
+  <template id="metricRowTemplate">
+    <tr>
+      <td class="metric-source"></td>
+      <td></td>
+      <td></td>
+      <td></td>
+      <td></td>
+      <td></td>
+      <td></td>
+    </tr>
+  </template>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
