@@ -80,6 +80,8 @@ FIG16_ROW_RANGES = [(1, 610), (780, 1390), (1531, 2140)]
 FIG17_COL_RANGES = [(0, 201), (251, 452), (501, 702)]
 FIG17_ROW_RANGES = [(0, 199), (253, 452), (508, 707)]
 
+BoundaryMapEntry = Tuple[int, int, int]
+
 
 @dataclass(frozen=True)
 class LeafBlock:
@@ -366,36 +368,86 @@ def decode_nonhomogeneous_payload(block: LeafBlock, pair_payloads: Sequence[Sequ
     return decoded
 
 
-def embed_difference_expansion(block: np.ndarray, bits: Sequence[int]) -> Tuple[np.ndarray, str]:
+def narrow_histogram(image: np.ndarray, margin: int = 2) -> Tuple[np.ndarray, List[BoundaryMapEntry]]:
+    if margin < 0 or margin > 127:
+        raise ValueError("margin must be in the range [0, 127].")
+
+    narrowed = image.astype(np.uint8).copy()
+    lower_bound = int(margin)
+    upper_bound = int(255 - margin)
+
+    low_mask = narrowed < lower_bound
+    high_mask = narrowed > upper_bound
+    changed_mask = low_mask | high_mask
+
+    rows, cols = np.where(changed_mask)
+    original_values = narrowed[rows, cols]
+    boundary_map: List[BoundaryMapEntry] = [
+        (int(row), int(col), int(value))
+        for row, col, value in zip(rows.tolist(), cols.tolist(), original_values.tolist())
+    ]
+
+    narrowed[low_mask] = lower_bound
+    narrowed[high_mask] = upper_bound
+    return narrowed, boundary_map
+
+
+def restore_histogram(image: np.ndarray, boundary_map: Sequence[BoundaryMapEntry]) -> np.ndarray:
+    restored = image.astype(np.uint8).copy()
+    for row, col, value in boundary_map:
+        restored[int(row), int(col)] = np.uint8(value)
+    return restored
+
+
+def min_safe_margin_for_de(block: np.ndarray, bits: Sequence[int], max_margin: int = 127) -> int:
+    bits_arr = np.array(list(bits), dtype=np.int32)
+    for margin in range(max_margin + 1):
+        narrowed, _ = narrow_histogram(block, margin=margin)
+        flat = narrowed.astype(np.int32).reshape(-1)
+        reference = int(flat[0])
+        payload_values = flat[1 : 1 + len(bits_arr)]
+        candidates = reference + 2 * (payload_values - reference) + bits_arr[: len(payload_values)]
+        if np.all((candidates >= 0) & (candidates <= 255)):
+            return margin
+    raise RuntimeError("Could not find a safe histogram margin for DE embedding.")
+
+
+def embed_difference_expansion(block: np.ndarray, bits: Sequence[int]) -> np.ndarray:
     flat = block.astype(np.int32).reshape(-1).copy()
     reference = int(flat[0])
     watermarked = flat.copy()
     for index, bit in enumerate(bits, start=1):
         diff = int(flat[index]) - reference
         expanded = 2 * diff + int(bit)
-        candidate = reference + expanded
-        if candidate < 0 or candidate > 255:
-            break
-        watermarked[index] = candidate
-    else:
-        return watermarked.reshape(4, 4).astype(np.uint8), "de"
-
-    fallback = flat.copy()
-    for index, bit in enumerate(bits, start=1):
-        fallback[index] = (fallback[index] & ~1) | int(bit)
-    return fallback.reshape(4, 4).astype(np.uint8), "lsb"
+        watermarked[index] = reference + expanded
+    return watermarked.reshape(4, 4).astype(np.uint8)
 
 
-def extract_difference_expansion(block: np.ndarray, method: str) -> List[int]:
+def extract_difference_expansion(block: np.ndarray) -> Tuple[List[int], np.ndarray]:
     flat = block.astype(np.int32).reshape(-1)
-    if method == "lsb":
-        return [int(flat[index] & 1) for index in range(1, 16)]
     reference = int(flat[0])
     bits = []
+    restored = flat.copy()
     for index in range(1, 16):
-        diff = int(flat[index]) - reference
-        bits.append(int(diff & 1))
-    return bits
+        expanded_diff = int(flat[index]) - reference
+        bit = int(expanded_diff & 1)
+        original_diff = (expanded_diff - bit) // 2
+        bits.append(bit)
+        restored[index] = reference + original_diff
+    return bits, restored.reshape(4, 4).astype(np.uint8)
+
+
+def sender_narrow_and_embed(block: np.ndarray, payload_bits: Sequence[int]) -> Tuple[np.ndarray, Dict[str, object]]:
+    margin = min_safe_margin_for_de(block, payload_bits)
+    narrowed_block, boundary_map = narrow_histogram(block, margin=margin)
+    embedded_block = embed_difference_expansion(narrowed_block, payload_bits)
+    return embedded_block, {"margin": margin, "boundary_map": boundary_map}
+
+
+def receiver_extract_and_restore(block: np.ndarray, boundary_map: Sequence[BoundaryMapEntry]) -> Tuple[List[int], np.ndarray, np.ndarray]:
+    payload_bits, intermediate_restored = extract_difference_expansion(block)
+    final_restored = restore_histogram(intermediate_restored, boundary_map)
+    return payload_bits, intermediate_restored, final_restored
 
 
 def embed_two_lsb(block: np.ndarray, bits: Sequence[int]) -> np.ndarray:
@@ -690,11 +742,12 @@ def run_pipeline(image: np.ndarray, attack_type: str, tamper_mode: str, gamma: f
         payload = encode_homogeneous_payload(block, region_for_block(image, block))
         tx, ty = target
         original_target = watermarked[ty:ty + 4, tx:tx + 4].copy()
-        embedded, method = embed_difference_expansion(original_target, payload)
+        embedded, side_info = sender_narrow_and_embed(original_target, payload)
         watermarked[ty:ty + 4, tx:tx + 4] = embedded
         metadata["hom"][block.key] = {
             "target": target,
-            "method": method,
+            "margin": side_info["margin"],
+            "boundary_map": side_info["boundary_map"],
             "original_target": original_target,
         }
 
@@ -725,7 +778,7 @@ def run_pipeline(image: np.ndarray, attack_type: str, tamper_mode: str, gamma: f
         info = metadata["hom"][block.key]
         tx, ty = info["target"]
         target_block = attacked[ty:ty + 4, tx:tx + 4]
-        payload = extract_difference_expansion(target_block, info["method"])
+        payload, _restored_intermediate, _restored_target = receiver_extract_and_restore(target_block, info["boundary_map"])
         extracted_feature, extracted_auth = decode_homogeneous_payload(block, payload)
         observed_region = region_for_block(attacked, block)
         observed_feature = homogeneous_feature_bits(observed_region)
